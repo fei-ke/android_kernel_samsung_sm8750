@@ -46,7 +46,8 @@
 
 struct cma cma_areas[MAX_CMA_AREAS];
 unsigned cma_area_count;
-static DEFINE_MUTEX(cma_mutex);
+DEFINE_MUTEX(cma_mutex);
+EXPORT_SYMBOL_GPL(cma_mutex);
 
 phys_addr_t cma_get_base(const struct cma *cma)
 {
@@ -108,9 +109,6 @@ static void cma_activate_area(struct cma *cma)
 	unsigned long base_pfn = cma->base_pfn, pfn;
 	struct zone *zone;
 
-	if (cma->reserve_pages_on_error)
-		return;
-
 	cma->bitmap = bitmap_zalloc(cma_bitmap_maxno(cma), GFP_KERNEL);
 	if (!cma->bitmap)
 		goto out_error;
@@ -128,10 +126,14 @@ static void cma_activate_area(struct cma *cma)
 			goto not_in_zone;
 	}
 
+	if (cma->reserve_pages_on_error)
+		goto skip_activate;
+
 	for (pfn = base_pfn; pfn < base_pfn + cma->count;
 	     pfn += pageblock_nr_pages)
 		init_cma_reserved_pageblock(pfn_to_page(pfn));
 
+skip_activate:
 	spin_lock_init(&cma->lock);
 
 #ifdef CONFIG_CMA_DEBUGFS
@@ -153,6 +155,15 @@ out_error:
 	cma->count = 0;
 	pr_err("CMA area %s could not be activated\n", cma->name);
 	return;
+}
+
+static void cma_activate_area_late(struct cma *cma)
+{
+	unsigned long base_pfn = cma->base_pfn, pfn;
+
+	for (pfn = base_pfn; pfn < base_pfn + cma->count;
+	     pfn += pageblock_nr_pages)
+		init_cma_reserved_pageblock(pfn_to_page(pfn));
 }
 
 static int __init cma_init_reserved_areas(void)
@@ -479,7 +490,7 @@ struct page *__cma_alloc(struct cma *cma, unsigned long count,
 
 	if (cma->reserve_pages_on_error) {
 		cma->reserve_pages_on_error = false;
-		cma_activate_area(cma);
+		cma_activate_area_late(cma);
 		pr_info("cma %s late activate done\n", cma->name);
 	}
 
@@ -497,7 +508,6 @@ struct page *__cma_alloc(struct cma *cma, unsigned long count,
 		goto out;
 
 	trace_android_vh_cma_alloc_set_max_retries(&max_retries);
-	trace_cma_alloc_start(cma->name, count, align);
 
 	mask = cma_bitmap_aligned_mask(cma, align);
 	offset = cma_bitmap_aligned_offset(cma, align);
@@ -507,6 +517,7 @@ struct page *__cma_alloc(struct cma *cma, unsigned long count,
 	if (bitmap_count > bitmap_maxno)
 		goto out;
 
+	trace_cma_alloc_start(cma->name, count, align);
 	trace_android_vh_cma_alloc_retry(cma->name, &max_retries);
 	for (;;) {
 		spin_lock_irq(&cma->lock);
@@ -581,7 +592,6 @@ struct page *__cma_alloc(struct cma *cma, unsigned long count,
 	}
 
 	if (ret && !(gfp_mask & __GFP_NOWARN)) {
-		trace_android_vh_cma_alloc_fail(cma->name, cma->count, count);
 		pr_err_ratelimited("%s: %s: alloc failed, req-size: %lu pages, ret: %d\n",
 				   __func__, cma->name, count, ret);
 		cma_debug_show_areas(cma);

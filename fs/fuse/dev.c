@@ -52,11 +52,16 @@ static void fuse_request_init(struct fuse_mount *fm, struct fuse_req *req)
 	refcount_set(&req->count, 1);
 	__set_bit(FR_PENDING, &req->flags);
 	req->fm = fm;
+	fuse_inflight_req_init(req);
 }
 
 static struct fuse_req *fuse_request_alloc(struct fuse_mount *fm, gfp_t flags)
 {
+#ifdef CONFIG_FUSE_SEC
+	struct fuse_req *req = fuse_sec_req_zalloc(fuse_req_cachep, flags);
+#else
 	struct fuse_req *req = kmem_cache_zalloc(fuse_req_cachep, flags);
+#endif
 	if (req)
 		fuse_request_init(fm, req);
 
@@ -65,7 +70,11 @@ static struct fuse_req *fuse_request_alloc(struct fuse_mount *fm, gfp_t flags)
 
 static void fuse_request_free(struct fuse_req *req)
 {
+#ifdef CONFIG_FUSE_SEC
+	fuse_sec_req_free(fuse_req_cachep, req);
+#else
 	kmem_cache_free(fuse_req_cachep, req);
+#endif
 }
 
 static void __fuse_get_request(struct fuse_req *req)
@@ -336,6 +345,7 @@ void fuse_request_end(struct fuse_req *req)
 		/* Wake up waiter sleeping in request_wait_answer() */
 		wake_up(&req->waitq);
 		trace_android_vh_fuse_request_end(current);
+		trace_android_vh_fuse_request_end_ext(req, current);
 	}
 
 	if (test_bit(FR_ASYNC, &req->flags))
@@ -432,6 +442,7 @@ static void __fuse_request_send(struct fuse_req *req)
 		req->out.h.error = -ENOTCONN;
 	} else {
 		req->in.h.unique = fuse_get_unique(fiq);
+		trace_android_vh_fuse_request_send_ext(req, &fiq->waitq);
 		/* acquire extra reference, since request is still needed
 		   after fuse_request_end() */
 		__fuse_get_request(req);
@@ -1284,6 +1295,7 @@ static ssize_t fuse_dev_do_read(struct fuse_dev *fud, struct file *file,
 	}
 
 	req = list_entry(fiq->pending.next, struct fuse_req, list);
+	trace_android_vh_fuse_request_fetch(req, current);
 	clear_bit(FR_PENDING, &req->flags);
 	list_del_init(&req->list);
 	spin_unlock(&fiq->lock);
@@ -1342,7 +1354,8 @@ static ssize_t fuse_dev_do_read(struct fuse_dev *fud, struct file *file,
 	if (test_bit(FR_INTERRUPTED, &req->flags))
 		queue_interrupt(req);
 
-	fuse_sec_start_hook(req);
+	fuse_perf_start_hook(req);
+	fuse_inflight_req_set(req, current->pid);
 
 	fuse_put_request(req);
 
@@ -1979,7 +1992,7 @@ static ssize_t fuse_dev_do_write(struct fuse_dev *fud,
 		list_del_init(&req->list);
 	spin_unlock(&fpq->lock);
 
-	fuse_sec_end_hook(req);
+	fuse_perf_end_hook(req);
 
 	fuse_request_end(req);
 out:
@@ -2297,6 +2310,12 @@ static int fuse_device_clone(struct fuse_conn *fc, struct file *new)
 	new->private_data = fud;
 	atomic_inc(&fc->dev_count);
 
+	/*
+	 * Cannot be called from fuse_dev_alloc_install() because dev id is 0
+	 * during fuse mount
+	 */
+	fuse_inflight_create_processing_node_on_clone(fud);
+
 	return 0;
 }
 
@@ -2373,9 +2392,13 @@ static struct miscdevice fuse_miscdevice = {
 int __init fuse_dev_init(void)
 {
 	int err = -ENOMEM;
+#ifdef CONFIG_FUSE_SEC
+	fuse_req_cachep = fuse_sec_req_cache_create("fuse_request", 0, 0, NULL);
+#else
 	fuse_req_cachep = kmem_cache_create("fuse_request",
 					    sizeof(struct fuse_req),
 					    0, 0, NULL);
+#endif
 	if (!fuse_req_cachep)
 		goto out;
 

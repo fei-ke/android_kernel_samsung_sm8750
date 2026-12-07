@@ -83,23 +83,55 @@ config FUSE_SUPPORT_STLOG
 	  If you want to record major events into the storage log buffer,
 	  answer Y.
 
-config FUSE_WATCHDOG
-	bool "fuse watchdog"
+config FUSE_SEC
+	bool "fuse sec features"
 	default y
 	depends on FUSE_FS
 	help
-	  Run fuse watchdog to prepare for the case of the fuse daemon process
-	  getting stuck.
+	  This config provides the base code for fuse sec features. Othre fuse
+	  sec features are expected to build on top of this.
+
+	  This config only creates the /proc/fs/fuse. It does not implement any
+	  functional behavior beyond directory creation.
+
+config FUSE_WATCHDOG
+	bool "fuse watchdog"
+	default y
+	depends on FUSE_SEC
+	help
+	  If MediaProvider receives a signal while processing a binder call, it
+	  cannot terminate normally.
+
+	  To solve this problem, fuse watchdog checks if MediaProvider is
+	  exiting. If MediaProvider is stuck for a certain period of time during
+	  do_exit(), fuse watchdog abort fuse connection.
 
 config FUSE_PERF
-	bool "Add fuse performance feature"
+	bool "fuse perf"
 	default y
-	depends on FUSE_FS
+	depends on FUSE_SEC
 	depends on FUSE_WATCHDOG
 	depends on 64BIT
+	depends on PROC_FS
 	help
 	  This feature measures the time taken by the fuse daemon to read from
 	  and write to /dev/fuse.
 
-	  This data can be read through '/proc/fuse_perf/<name>'. Once the
+	  This data can be read through '/proc/fs/fuse/perf/<name>'. Once the
 	  file is fully read, the data will be cleared.
+
+config FUSE_INFLIGHT
+	bool "Adds node for debugging fuse inflight request"
+	default y
+	depends on FUSE_SEC
+	depends on PROC_FS
+	help
+	  Add nodes for debugging queues of the fuse connection. The
+	  following three types of nodes are added under /proc/fs/fuse/inflight.
+
+	  1. <dev id>-pending
+	  2. <dev id>-bg
+	  3. <dev id>processing#
+
+	  Since multiple processing queues can exist, each is managed with a
+	  unique identifier.
